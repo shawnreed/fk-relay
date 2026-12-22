@@ -5,7 +5,7 @@
 //                (app -> parent):  { fkRelayReply: 1, id, ok, result | error, ms, logs? }
 import { rpc, giraffeState, getProjector } from '@gi-nx/iframe-sdk';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const STATE_KEYS = ['projectOrigin', 'mapView', 'selectedProjectApp', 'project', 'projects',
   'selected', 'rawSections', 'bakedSections', 'mapSelectCoord', 'lensSelection'];
 

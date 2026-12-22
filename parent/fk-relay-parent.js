@@ -8,9 +8,12 @@
 //   await fkRelay.run('return await gi.getProjects()');   // whole script inside the panel
 //
 // Idempotent: running it twice keeps one listener.
+//
+// SOURCE FILE. `npm run build` bundles proj4 into docs/fk-relay-parent.js, which is what pages load.
+import proj4 from 'proj4';
 (function () {
   if (window.fkRelay && window.fkRelay.__v) return;
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const pending = new Map();
   // Only a panel served from one of these addresses is trusted as the relay. Any other app panel in
   // the project could answer the discovery ping, so its origin is checked before it is accepted.
@@ -121,10 +124,48 @@
     return camera;
   }
 
+  // ---- calls the console answered at once ----------------------------------
+  // FK scripts use toProjected / fromProjected / featureArea as plain functions, with no await. Through
+  // the panel they would return promises and the geometry would be garbage, so they are computed here
+  // with the projection the SDK publishes in getProjector (LCC about the anchor, EPSG:3857 near the
+  // equator). fkRelay.call('toProjected', [...]) still asks Giraffe, to check one against the other.
+  const projectors = new Map();
+  function projector(anchor) {
+    const lng = Array.isArray(anchor) ? anchor[0] : anchor && anchor.lng;
+    const lat = Array.isArray(anchor) ? anchor[1] : anchor && anchor.lat;
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) throw new Error('FK Relay projection: pass an anchor [lng, lat]');
+    const key = lng + ',' + lat;
+    if (!projectors.has(key)) projectors.set(key, proj4(Math.abs(lat) < 1 ? 'EPSG:3857'
+      : `+proj=lcc +lat_0=${lat} +lat_1=${lat + 0.1} +lat_2=${lat - 0.1} +lon_0=${lng} +units=m +no_defs +ellps=WGS84`));
+    return projectors.get(key);
+  }
+  const mapCoords = (c, fn) => (typeof c[0] === 'number' ? fn(c.slice(0, 2)).concat(c.slice(2)) : c.map((d) => mapCoords(d, fn)));
+  function mapGeo(g, fn) {
+    if (!g) return g;
+    if (Array.isArray(g)) return g.map((f) => mapGeo(f, fn));
+    if (g.type === 'FeatureCollection') return Object.assign({}, g, { features: g.features.map((f) => mapGeo(f, fn)) });
+    if (g.type === 'Feature') return Object.assign({}, g, { geometry: mapGeo(g.geometry, fn) });
+    if (g.type === 'GeometryCollection') return Object.assign({}, g, { geometries: g.geometries.map((x) => mapGeo(x, fn)) });
+    return Object.assign({}, g, { coordinates: mapCoords(g.coordinates, fn) });
+  }
+  const toProjected = (g, anchor) => { const p = projector(anchor); return mapGeo(g, (c) => p.forward(c)); };
+  const fromProjected = (g, anchor) => { const p = projector(anchor); return mapGeo(g, (c) => p.inverse(c)); };
+  function featureArea(f) {                          // square meters
+    const g = f && (f.geometry || f);
+    const polys = !g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    if (!polys.length) return 0;
+    const p = projector(polys[0][0][0]);
+    const ring = (r) => { const q = r.map((c) => p.forward(c.slice(0, 2))); let a = 0;
+      for (let i = 0; i < q.length; i++) { const b = q[(i + 1) % q.length]; a += q[i][0] * b[1] - b[0] * q[i][1]; }
+      return Math.abs(a) / 2; };
+    return polys.reduce((t, rings) => t + rings.reduce((a, r, i) => a + (i ? -ring(r) : ring(r)), 0), 0);
+  }
+  const SYNC = { toProjected, fromProjected, featureArea };
+
   function makeGi() {
     const base = {};
     for (const n of FUNCTIONS) base[n] = (...args) => call(n, args);
-    Object.assign(base, CONSTANTS);
+    Object.assign(base, SYNC, CONSTANTS);
     base.map = map;
     base.__fkRelay = VERSION;
     return new Proxy(base, {
